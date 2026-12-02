@@ -230,7 +230,9 @@ def test_handshake_deadline_covers_sending_the_agent() -> None:
     assert not process.alive
 
 
-@pytest.mark.parametrize("raw", ["inf", "-inf", "nan", "0", "-1", "soon", ""])
+@pytest.mark.parametrize(
+    "raw", ["inf", "-inf", "nan", "0", "-1", "soon", "", "1e12", "3600.5"]
+)
 def test_timeout_refused(raw: str) -> None:
     with pytest.raises(ValueError):
         transport.validate_timeout(raw)
@@ -239,3 +241,4 @@ def test_timeout_refused(raw: str) -> None:
 def test_timeout_accepted() -> None:
     assert transport.validate_timeout("12.5") == 12.5
     assert transport.validate_timeout(3) == 3.0
+    assert transport.validate_timeout("3600") == 3600.0

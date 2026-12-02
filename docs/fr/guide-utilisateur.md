@@ -227,7 +227,10 @@ ssh -o BatchMode=yes db.example.com python3 --version
   mode autocommit : chaque instruction est validée dès qu'elle se termine, et
   `BEGIN` … `COMMIT` permet toujours de regrouper des instructions.
 - **L'annulation** d'une requête dans Harlequin, ou `hsql --timeout`,
-  l'interrompt sur l'hôte distant.
+  l'interrompt sur l'hôte distant. Une requête qui attend un verrou tenu par
+  une autre connexion ne s'arrête qu'à la fin de cette attente, au plus après
+  `lock_timeout` secondes (5 par défaut), avec `database is locked`, comme
+  avec une base locale.
 - **Les résultats** transitent par lots : les 256 premières lignes avec la
   réponse à la requête, puis 2000 lignes par aller-retour. La limite de
   résultats de Harlequin s'applique toujours. Les BLOB sont encodés en base64

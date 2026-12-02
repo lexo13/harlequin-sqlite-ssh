@@ -219,7 +219,9 @@ ssh -o BatchMode=yes db.example.com python3 --version
   statement is committed when it completes, and `BEGIN` ... `COMMIT` still
   groups statements.
 - **Cancelling** a query in Harlequin, or `hsql --timeout`, interrupts it on
-  the remote host.
+  the remote host. A query waiting for a lock held by another connection is
+  stopped only when the wait ends, after at most `lock_timeout` seconds (5 by
+  default), with `database is locked`, as with a local database.
 - **Results** travel in batches: the first 256 rows with the answer to the
   query, then 2000 rows per round trip. Harlequin's result limit still
   applies. BLOBs are base64-encoded on the way, a third larger.

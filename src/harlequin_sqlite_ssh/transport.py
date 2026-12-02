@@ -62,6 +62,10 @@ and execute it as the agent. The rest of stdin is then the protocol."""
 DEFAULT_PYTHON = "python3"
 """The remote interpreter, unless `remote_python` names another."""
 
+MAX_TIMEOUT = 3600.0
+"""The longest `remote_timeout` accepted: an hour. Waits beyond what the
+platform's clock types hold would raise OverflowError."""
+
 DEFAULT_TIMEOUT = 60.0
 """Seconds to wait for the agent's hello, as long as Harlequin's own SSH
 timeout, because a slow `ProxyJump` chain is a reason to wait, not to fail."""
@@ -193,9 +197,9 @@ def validate_timeout(raw: str | float) -> float:
         The timeout as a float.
 
     Raises:
-        ValueError: If it is not a number, not finite, or not more than 0.
-            An infinite timeout would overflow the platform's clock types
-            when waiting on it.
+        ValueError: If it is not a number, or not more than 0 and at most
+            `MAX_TIMEOUT`: a longer wait would overflow the platform's clock
+            types.
     """
     try:
         seconds = float(raw)
@@ -203,9 +207,10 @@ def validate_timeout(raw: str | float) -> float:
         raise ValueError(
             f"remote_timeout {raw!r} is not a number of seconds."
         ) from None
-    if not (math.isfinite(seconds) and seconds > 0):
+    if not (math.isfinite(seconds) and 0 < seconds <= MAX_TIMEOUT):
         raise ValueError(
-            f"remote_timeout must be a finite number of seconds above 0, not {raw!r}."
+            f"remote_timeout must be a number of seconds above 0 and at most "
+            f"{MAX_TIMEOUT:g}, not {raw!r}."
         )
     return seconds
 
@@ -424,6 +429,16 @@ class AgentProcess:
             daemon=True,
         )
         writer.start()
+        try:
+            return self._await_hello(deadline, timeout)
+        except BaseException:
+            # whatever went wrong, no ssh process is left behind
+            if self.alive:
+                self.kill()
+            raise
+
+    def _await_hello(self, deadline: _Deadline, timeout: float) -> Hello:
+        """Read stdout until the hello, skipping shell noise; see `handshake`."""
         noise: list[str] = []
         while True:
             try:

@@ -132,6 +132,11 @@ make e2e            # end-to-end tests over ssh to localhost
 make agent-compat   # unit tests with the remote agent on Python 3.8
 ```
 
+Releasing: run the "Create Release Branch" workflow with the new version,
+merge the pull request it prepares, tag the merge commit `vX.Y.Z`, then run
+`gh workflow run publish.yml --ref main -f tag=vX.Y.Z` and approve the
+`publish` environment.
+
 ## License
 
 MIT

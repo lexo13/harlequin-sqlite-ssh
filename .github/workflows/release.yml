@@ -81,6 +81,8 @@ jobs:
           {
             echo "1. Open the release pull request:"
             echo "   https://github.com/$REPOSITORY/compare/main...release/v$NEW_VERSION?expand=1"
-            echo "2. Once it is merged, tag its merge commit to publish (publish.yml):"
+            echo "2. Once it is merged, tag its merge commit:"
             echo "   git tag v$NEW_VERSION <merge commit> && git push origin v$NEW_VERSION"
+            echo "3. Publish from main:"
+            echo "   gh workflow run publish.yml --ref main -f tag=v$NEW_VERSION"
           } >> "$GITHUB_STEP_SUMMARY"

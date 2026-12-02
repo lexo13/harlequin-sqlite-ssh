@@ -156,16 +156,24 @@ class HarlequinSqliteSshAdapter(HarlequinSqliteAdapter):
         host and paths as given, since they cannot be resolved before
         connecting; an in-memory database gets none, as locally.
 
-        The paths keep their order, because the first one is ``main``: the
-        same files in another order are another catalog. They are serialized
-        as JSON, so that no path can be mistaken for two.
+        Everything that decides which files are opened is in it, each in a
+        field of its own: the destination, the port, the `ssh` options (a
+        `Port` or `HostName` option changes the server) and the paths, which
+        keep their order, because the first one is ``main``. Serialized as
+        JSON, so that no value can be mistaken for two. Settings in
+        `~/.ssh/config` are not known here, and are not part of it.
         """
         if self.target is None:
             return super().connection_id
         if self.conn_str == IN_MEMORY_CONN_STR:
             return ""
         return "sqlite-ssh:" + json.dumps(
-            {"host": self.target.label, "paths": list(self.conn_str)},
+            {
+                "destination": self.target.destination,
+                "port": self.target.port,
+                "ssh_options": list(self.remote_ssh_options),
+                "paths": list(self.conn_str),
+            },
             separators=(",", ":"),
         )
 
