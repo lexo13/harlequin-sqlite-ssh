@@ -64,6 +64,17 @@ PROTOCOL_VERSION = 1
 HELLO = "harlequin-sqlite-ssh"
 """The value of the `hello` key, which tells the handshake from shell noise."""
 
+PROGRESS_STEPS = 1000
+"""How many SQLite virtual machine steps between two checks for a cancel.
+
+`sqlite3.Connection.interrupt()` alone can be lost: SQLite clears the
+interrupt flag when a statement starts while no other statement is active,
+so an interrupt that lands between the agent taking a request and SQLite
+starting to run it would do nothing (https://sqlite.org/c3ref/interrupt.html).
+A progress handler that checks the agent's own flag cannot be cleared that
+way. A statement shorter than this many steps may still complete.
+"""
+
 MAX_OPEN_CURSORS = 256
 """How many partly-read cursors the agent keeps before closing the oldest.
 
@@ -154,8 +165,8 @@ def database_uri(path, mode):
         path: ``:memory:``, a ``file:`` URI, or a path.
         mode: ``ro``, ``rw``, ``rwc`` or ``None``, appended as ``?mode=`` to
             a plain path, like the local adapter does. A ``file:`` URI is
-            used as it is, except that ``ro`` is added to it when it names
-            no mode: unlike the local adapter, read-only is never dropped.
+            used as it is, except with ``ro`` (see `_file_uri`): unlike the
+            local adapter, read-only is never dropped.
 
     Returns:
         A ``(uri, name)`` tuple. `name` is the file's stem, the name an
@@ -168,32 +179,54 @@ def database_uri(path, mode):
     if path == ":memory:":
         return path, "memory"
     if path.startswith("file:"):
-        parsed = urlparse(path)
-        name = os.path.splitext(os.path.basename(unquote(parsed.path)))[0]
-        if mode != "ro":
-            return path, name
-        modes = [
-            value
-            for key, value in (
-                part.partition("=")[::2] for part in parsed.query.split("&") if part
-            )
-            if key == "mode"
-        ]
-        if not modes:
-            separator = "&" if parsed.query else "?"
-            return path + separator + "mode=ro", name
-        if modes != ["ro"]:
-            raise sqlite3.ProgrammingError(
-                "Cannot open {} read-only: the URI asks for mode={}.".format(
-                    path, modes[-1]
-                )
-            )
-        return path, name
+        return _file_uri(path, mode)
     resolved = os.path.realpath(os.path.expanduser(path))
     uri = "file:" + _quote_path(resolved)
     if mode:
         uri += "?mode=" + mode
     return uri, os.path.splitext(os.path.basename(resolved))[0]
+
+
+def _file_uri(uri, mode):
+    """Return a ``file:`` URI and its catalog name, read-only if `mode` is ``ro``.
+
+    For read-only, the URI is rebuilt rather than appended to, following
+    SQLite's own URI rules (https://sqlite.org/uri.html): the fragment, which
+    SQLite ignores, is dropped, so that ``mode=ro`` cannot end up inside it;
+    parameter names and values are percent-decoded before they are compared,
+    as SQLite decodes them; and any ``mode`` other than ``ro`` is refused.
+
+    Args:
+        uri: A URI starting with ``file:``.
+        mode: The requested mode; only ``ro`` changes the URI.
+
+    Returns:
+        A ``(uri, name)`` tuple, as `database_uri` returns.
+
+    Raises:
+        sqlite3.ProgrammingError: If `mode` is ``ro`` and the URI asks for
+            another mode.
+    """
+    base = uri.split("#", 1)[0]
+    location, _, query = base.partition("?")
+    name = os.path.splitext(os.path.basename(unquote(urlparse(location).path)))[0]
+    if mode != "ro":
+        return uri, name
+    params = [part for part in query.split("&") if part]
+    modes = [
+        unquote(value)
+        for key, value in (part.partition("=")[::2] for part in params)
+        if unquote(key) == "mode"
+    ]
+    if any(value != "ro" for value in modes):
+        raise sqlite3.ProgrammingError(
+            "Cannot open {} read-only: the URI asks for mode={}.".format(
+                uri, ",".join(modes)
+            )
+        )
+    if not modes:
+        params.append("mode=ro")
+    return location + "?" + "&".join(params), name
 
 
 def _quote_path(path):
@@ -242,6 +275,9 @@ class Agent:
         """The id of the request being handled, guarded by `requests_ready`."""
         self.cancelled = set()
         """Ids of queued requests an interrupt arrived for before they ran."""
+        self.stop_running = False
+        """Set when an interrupt arrives for the running request; read by the
+        progress handler and before each statement starts."""
 
     # -- plumbing ---------------------------------------------------------
 
@@ -294,8 +330,10 @@ class Agent:
                 # killed, or the SSH connection dropped. A statement still
                 # running must not hold the database (and its locks) any
                 # longer.
-                if self.running is not None and self.conn is not None:
-                    self.conn.interrupt()
+                if self.running is not None:
+                    self.stop_running = True
+                    if self.conn is not None:
+                        self.conn.interrupt()
 
     def next_request(self):
         """Return the next queued request, or None once input has ended.
@@ -312,6 +350,7 @@ class Agent:
                 return None
             request = self.requests.pop(0)
             self.running = request.get("id")
+            self.stop_running = False
             if self.running in self.cancelled:
                 self.cancelled.discard(self.running)
                 request = dict(request, cancelled=True)
@@ -323,40 +362,53 @@ class Agent:
             request = self.next_request()
             if request is None:
                 break
-            request_id = request.get("id")
-            op = request.get("op")
-            self.release(request.get("release"))
-            handler = getattr(self, "op_" + str(op), None)
-            try:
-                if request.get("cancelled"):
-                    raise sqlite3.OperationalError("interrupted")
-                if handler is None:
-                    raise sqlite3.InterfaceError("Unknown operation: {!r}".format(op))
-                answer = {"id": request_id, "ok": True, "result": handler(request)}
-            except (sqlite3.Error, sqlite3.Warning) as e:
-                # Warning is not an Error: before Python 3.12, sqlite3 raises
-                # it for "You can only execute one statement at a time."
-                answer = {
-                    "id": request_id,
-                    "ok": False,
-                    "error": {"type": _error_type(e), "message": str(e)},
-                }
-            except Exception as e:  # an agent bug must not end the session
-                answer = {
-                    "id": request_id,
-                    "ok": False,
-                    "error": {
-                        "type": "AgentError",
-                        "message": "{}: {}".format(type(e).__name__, e),
-                    },
-                }
+            answer = self.handle(request)
             try:
                 self.send(answer)
             except (OSError, ValueError):
                 break  # the client is gone
-            if op == "close":
+            if request.get("op") == "close":
                 break
         self.shutdown()
+
+    def handle(self, request):
+        """Run one request taken by `next_request()`; return its answer.
+
+        Args:
+            request: The decoded request.
+
+        Returns:
+            The answer message, a success or an error, never an exception:
+            an error in a request must not end the session.
+        """
+        request_id = request.get("id")
+        op = request.get("op")
+        self.release(request.get("release"))
+        handler = getattr(self, "op_" + str(op), None)
+        try:
+            if request.get("cancelled"):
+                raise sqlite3.OperationalError("interrupted")
+            self.check_stop()
+            if handler is None:
+                raise sqlite3.InterfaceError("Unknown operation: {!r}".format(op))
+            return {"id": request_id, "ok": True, "result": handler(request)}
+        except (sqlite3.Error, sqlite3.Warning) as e:
+            # Warning is not an Error: before Python 3.12, sqlite3 raises it
+            # for "You can only execute one statement at a time."
+            return {
+                "id": request_id,
+                "ok": False,
+                "error": {"type": _error_type(e), "message": str(e)},
+            }
+        except Exception as e:
+            return {
+                "id": request_id,
+                "ok": False,
+                "error": {
+                    "type": "AgentError",
+                    "message": "{}: {}".format(type(e).__name__, e),
+                },
+            }
 
     def release(self, cursor_ids):
         """Close the cursors the client let go of.
@@ -387,11 +439,25 @@ class Agent:
         if target is None:
             return
         if target == self.running:
+            self.stop_running = True
             conn = self.conn
             if conn is not None:
                 conn.interrupt()
         elif any(queued.get("id") == target for queued in self.requests):
             self.cancelled.add(target)
+
+    def check_stop(self):
+        """Fail with ``interrupted`` if the running request was cancelled.
+
+        Raises:
+            sqlite3.OperationalError: ``interrupted``, as SQLite raises it.
+        """
+        if self.stop_running:
+            raise sqlite3.OperationalError("interrupted")
+
+    def progress(self):
+        """SQLite progress handler: a non-zero answer aborts the statement."""
+        return 1 if self.stop_running else 0
 
     def shutdown(self):
         """Close every cursor and the connection."""
@@ -439,6 +505,7 @@ class Agent:
             check_same_thread=False,
             uri=True,
         )
+        conn.set_progress_handler(self.progress, PROGRESS_STEPS)
         try:
             # SQLite does not complain about a file that is not a database
             # until something reads its header, which `pragma database_list`
@@ -484,7 +551,9 @@ class Agent:
             rest with, or None when done).
         """
         params = [decode_value(p) for p in request.get("params") or []]
-        cursor = self.connection().execute(request["sql"], params)
+        connection = self.connection()
+        self.check_stop()
+        cursor = connection.execute(request["sql"], params)
         description = (
             None
             if cursor.description is None

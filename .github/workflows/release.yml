@@ -78,5 +78,9 @@ jobs:
           NEW_VERSION: ${{ github.event.inputs.newVersion }}
           REPOSITORY: ${{ github.repository }}
         run: |
-          echo "Open the release pull request:" >> "$GITHUB_STEP_SUMMARY"
-          echo "https://github.com/$REPOSITORY/compare/main...release/v$NEW_VERSION?expand=1" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "1. Open the release pull request:"
+            echo "   https://github.com/$REPOSITORY/compare/main...release/v$NEW_VERSION?expand=1"
+            echo "2. Once it is merged, tag its merge commit to publish (publish.yml):"
+            echo "   git tag v$NEW_VERSION <merge commit> && git push origin v$NEW_VERSION"
+          } >> "$GITHUB_STEP_SUMMARY"

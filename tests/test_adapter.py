@@ -120,6 +120,9 @@ def test_mixed_local_and_remote_is_refused(db_path: Path) -> None:
         {"remote_python": "python3; id"},
         {"remote_timeout": "soon"},
         {"remote_timeout": "0"},
+        {"remote_timeout": "inf"},
+        {"remote_timeout": "nan"},
+        {"remote_timeout": "-5"},
         {"lock_timeout": "never"},
     ],
 )
@@ -150,7 +153,23 @@ def test_remote_connection_id() -> None:
     adapter = HarlequinSqliteSshAdapter(
         conn_str=("ssh://u@db:2222/srv/b.db", "ssh://u@db:2222/srv/a.db")
     )
-    assert adapter.connection_id == "ssh://u@db:2222//srv/a.db,/srv/b.db"
+    assert adapter.connection_id == (
+        'sqlite-ssh:{"host":"u@db:2222","paths":["/srv/b.db","/srv/a.db"]}'
+    )
+
+
+def test_remote_connection_id_keeps_the_main_database_apart() -> None:
+    # the first database is main: the same files in another order are another
+    # catalog, and must not share Harlequin's cache
+    one = HarlequinSqliteSshAdapter(conn_str=("dbhost:/srv/a.db", "dbhost:/srv/b.db"))
+    two = HarlequinSqliteSshAdapter(conn_str=("dbhost:/srv/b.db", "dbhost:/srv/a.db"))
+    assert one.connection_id != two.connection_id
+
+
+def test_remote_connection_id_is_unambiguous() -> None:
+    one = HarlequinSqliteSshAdapter(conn_str=("dbhost:/srv/a,b.db",))
+    two = HarlequinSqliteSshAdapter(conn_str=("dbhost:/srv/a", "dbhost:b.db"))
+    assert one.connection_id != two.connection_id
 
 
 def test_read_only_and_mode_conflict(loopback: None, db_path: Path) -> None:

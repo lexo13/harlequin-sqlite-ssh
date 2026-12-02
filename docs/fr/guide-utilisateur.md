@@ -103,7 +103,7 @@ le même sens. Pour les bases distantes :
 
 | Option | Comportement à distance |
 |---|---|
-| `--read-only` / `read_only` | Ouvre chaque base avec `mode=ro`, y compris les URI `file:`, que l'adaptateur `sqlite` laisse telles quelles. Une URI qui demande un autre mode est refusée. |
+| `--read-only` / `read_only` | Ouvre chaque base avec `mode=ro`, y compris les URI `file:`, que l'adaptateur `sqlite` laisse telles quelles : le fragment de l'URI, que SQLite ignore, est retiré, et une URI qui demande un autre mode est refusée. |
 | `--mode` / `mode` | `ro`, `rw`, `rwc` (par défaut) ou `memory`. Avec `rwc`, une base qui n'existe pas est créée sur l'hôte distant : une faute de frappe dans le chemin y crée un fichier vide. Utilisez `rw` pour refuser les fichiers absents. |
 | `--lock-timeout` | Appliquée par le SQLite distant. |
 | `--detect-types` | Appliquée par le Python distant. Les valeurs `date` et `timestamp` arrivent sous forme de dates ; les autres valeurs converties arrivent sous forme de texte. |

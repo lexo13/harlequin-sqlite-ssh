@@ -99,7 +99,7 @@ meaning. For remote databases:
 
 | Option | Remote behaviour |
 |---|---|
-| `--read-only` / `read_only` | Opens every database with `mode=ro`, including `file:` URIs, which the `sqlite` adapter leaves as they are. A URI that asks for another mode is refused. |
+| `--read-only` / `read_only` | Opens every database with `mode=ro`, including `file:` URIs, which the `sqlite` adapter leaves as they are: the URI's fragment, which SQLite ignores, is dropped, and a URI that asks for another mode is refused. |
 | `--mode` / `mode` | `ro`, `rw`, `rwc` (default), or `memory`. With `rwc`, a database that does not exist is created on the remote host: a typo in the path creates an empty file there. Use `rw` to refuse missing files. |
 | `--lock-timeout` | Applied by the remote SQLite. |
 | `--detect-types` | Applied by the remote Python. `date` and `timestamp` values arrive as dates; other converted values arrive as text. |

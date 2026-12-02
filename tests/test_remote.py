@@ -389,3 +389,16 @@ def test_agent_stops_its_statement_when_the_client_goes_away() -> None:
     while conn.process.alive and time.monotonic() < deadline:
         time.sleep(0.1)
     assert not conn.process.alive
+
+
+def test_read_only_uri_with_a_fragment_stays_read_only(db_path: Path) -> None:
+    # SQLite ignores the fragment: mode=ro appended after it would be lost
+    conn = start_agent()
+    try:
+        uri = conn.open(f"file:{db_path}?cache=private#section", "ro")
+        assert "#" not in uri
+        assert uri.endswith("?cache=private&mode=ro")
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            conn.execute("delete from customers")
+    finally:
+        conn.close()

@@ -118,6 +118,12 @@ disallow_untyped_defs = false
 disallow_incomplete_defs = false
 disallow_untyped_calls = false
 
+[[tool.mypy.overrides]]
+# calls the agent above directly, which is untyped on purpose
+module = "tests.test_agent"
+disallow_untyped_calls = false
+warn_return_any = false
+
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
