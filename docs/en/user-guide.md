@@ -220,8 +220,12 @@ ssh -o BatchMode=yes db.example.com python3 --version
   groups statements.
 - **Cancelling** a query in Harlequin, or `hsql --timeout`, interrupts it on
   the remote host. A query waiting for a lock held by another connection is
-  stopped only when the wait ends, after at most `lock_timeout` seconds (5 by
-  default), with `database is locked`, as with a local database.
+  not stopped by a cancel, as with a local database, because SQLite does not
+  interrupt that wait: if the lock is still held after `lock_timeout` seconds
+  (5 by default), the query fails with `database is locked`; if it is
+  released sooner, the query runs, and **a write cancelled while it waited is
+  applied and committed**. Check the data after cancelling a write that was
+  waiting, or write inside a transaction you can roll back.
 - **Results** travel in batches: the first 256 rows with the answer to the
   query, then 2000 rows per round trip. Harlequin's result limit still
   applies. BLOBs are base64-encoded on the way, a third larger.

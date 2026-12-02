@@ -228,9 +228,13 @@ ssh -o BatchMode=yes db.example.com python3 --version
   `BEGIN` … `COMMIT` permet toujours de regrouper des instructions.
 - **L'annulation** d'une requête dans Harlequin, ou `hsql --timeout`,
   l'interrompt sur l'hôte distant. Une requête qui attend un verrou tenu par
-  une autre connexion ne s'arrête qu'à la fin de cette attente, au plus après
-  `lock_timeout` secondes (5 par défaut), avec `database is locked`, comme
-  avec une base locale.
+  une autre connexion n'est pas arrêtée par l'annulation, comme avec une base
+  locale, car SQLite n'interrompt pas cette attente : si le verrou est encore
+  tenu après `lock_timeout` secondes (5 par défaut), la requête échoue avec
+  `database is locked` ; s'il se libère avant, la requête s'exécute, et
+  **une écriture annulée pendant son attente est appliquée et validée**.
+  Vérifiez les données après avoir annulé une écriture qui attendait, ou
+  écrivez dans une transaction que vous pouvez annuler.
 - **Les résultats** transitent par lots : les 256 premières lignes avec la
   réponse à la requête, puis 2000 lignes par aller-retour. La limite de
   résultats de Harlequin s'applique toujours. Les BLOB sont encodés en base64
