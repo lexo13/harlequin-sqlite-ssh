@@ -18,6 +18,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
+          # the changelog action links the first release to the repository's
+          # first commit, which a shallow clone does not have
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -59,7 +62,9 @@ jobs:
       - name: Update CHANGELOG
         uses: thomaseizinger/keep-a-changelog-new-release@f62c3c390716df5af712ba5d94f4f4a8efc1306d # 3.1.0
         with:
-          version: ${{ github.event.inputs.newVersion }}
+          # a tag rather than a version, so that the compare links point at
+          # the v-prefixed tags publish.yml creates
+          tag: v${{ github.event.inputs.newVersion }}
 
       - name: Commit Changes
         uses: stefanzweifel/git-auto-commit-action@d0b01107b5db882071f96de5dd4b54961ea93f4c # v7.2.1
