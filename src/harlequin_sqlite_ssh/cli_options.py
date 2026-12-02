@@ -29,6 +29,7 @@ from harlequin_sqlite_ssh.transport import (
     DEFAULT_PYTHON,
     DEFAULT_TIMEOUT,
     validate_python,
+    validate_timeout,
 )
 
 
@@ -44,15 +45,13 @@ def _python_validator(raw: str | None) -> tuple[bool, str]:
 
 
 def _timeout_validator(raw: str | None) -> tuple[bool, str]:
-    """Accept a positive number of seconds for `remote-timeout`."""
+    """Accept a finite, positive number of seconds for `remote-timeout`."""
     if raw is None:
         return True, ""
     try:
-        seconds = float(raw)
-    except ValueError:
-        return False, f"Cannot convert {raw} to a number of seconds!"
-    if not seconds > 0:
-        return False, "remote-timeout must be more than 0 seconds."
+        validate_timeout(raw)
+    except ValueError as e:
+        return False, str(e)
     return True, ""
 
 

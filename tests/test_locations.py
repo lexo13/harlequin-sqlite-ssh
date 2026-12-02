@@ -128,3 +128,6 @@ def test_split_tells_ports_apart() -> None:
 def test_label() -> None:
     assert RemoteTarget("db").label == "db"
     assert RemoteTarget("u@db", 2222).label == "u@db:2222"
+    assert RemoteTarget("::1", 2222).label == "[::1]:2222"
+    assert RemoteTarget("u@::1", 2222).label == "u@[::1]:2222"
+    assert RemoteTarget("::1:2222").label == "::1:2222"

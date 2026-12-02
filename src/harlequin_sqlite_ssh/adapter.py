@@ -17,6 +17,7 @@ Harlequin's own code.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Sequence
 from pathlib import Path
@@ -141,13 +142,9 @@ class HarlequinSqliteSshAdapter(HarlequinSqliteAdapter):
                 transport.validate_ssh_option(str(option))
                 for option in _as_list(remote_ssh_option)
             ]
-            self.remote_timeout = (
-                transport.DEFAULT_TIMEOUT
-                if remote_timeout is None
-                else float(remote_timeout)
+            self.remote_timeout = transport.validate_timeout(
+                transport.DEFAULT_TIMEOUT if remote_timeout is None else remote_timeout
             )
-            if not self.remote_timeout > 0:
-                raise ValueError("remote_timeout must be more than 0 seconds.")
         except (TypeError, ValueError) as e:
             raise HarlequinConfigError(msg=str(e), title=CONFIG_ERROR_TITLE) from e
 
@@ -158,12 +155,27 @@ class HarlequinSqliteSshAdapter(HarlequinSqliteAdapter):
         Local databases get the parent's id. Remote ones are identified by
         host and paths as given, since they cannot be resolved before
         connecting; an in-memory database gets none, as locally.
+
+        Everything that decides which files are opened is in it, each in a
+        field of its own: the destination, the port, the `ssh` options (a
+        `Port` or `HostName` option changes the server) and the paths, which
+        keep their order, because the first one is ``main``. Serialized as
+        JSON, so that no value can be mistaken for two. Settings in
+        `~/.ssh/config` are not known here, and are not part of it.
         """
         if self.target is None:
             return super().connection_id
         if self.conn_str == IN_MEMORY_CONN_STR:
             return ""
-        return f"ssh://{self.target.label}/" + ",".join(sorted(self.conn_str))
+        return "sqlite-ssh:" + json.dumps(
+            {
+                "destination": self.target.destination,
+                "port": self.target.port,
+                "ssh_options": list(self.remote_ssh_options),
+                "paths": list(self.conn_str),
+            },
+            separators=(",", ":"),
+        )
 
     def connect(self) -> HarlequinSqliteConnection:
         """Open the databases and return Harlequin's SQLite connection.

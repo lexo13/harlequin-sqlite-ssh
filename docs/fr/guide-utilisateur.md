@@ -103,7 +103,7 @@ le même sens. Pour les bases distantes :
 
 | Option | Comportement à distance |
 |---|---|
-| `--read-only` / `read_only` | Ouvre chaque base avec `mode=ro`, y compris les URI `file:`, que l'adaptateur `sqlite` laisse telles quelles. Une URI qui demande un autre mode est refusée. |
+| `--read-only` / `read_only` | Ouvre chaque base avec `mode=ro`, y compris les URI `file:`, que l'adaptateur `sqlite` laisse telles quelles : le fragment de l'URI, que SQLite ignore, est retiré, et une URI qui demande un autre mode est refusée. |
 | `--mode` / `mode` | `ro`, `rw`, `rwc` (par défaut) ou `memory`. Avec `rwc`, une base qui n'existe pas est créée sur l'hôte distant : une faute de frappe dans le chemin y crée un fichier vide. Utilisez `rw` pour refuser les fichiers absents. |
 | `--lock-timeout` | Appliquée par le SQLite distant. |
 | `--detect-types` | Appliquée par le Python distant. Les valeurs `date` et `timestamp` arrivent sous forme de dates ; les autres valeurs converties arrivent sous forme de texte. |
@@ -227,7 +227,14 @@ ssh -o BatchMode=yes db.example.com python3 --version
   mode autocommit : chaque instruction est validée dès qu'elle se termine, et
   `BEGIN` … `COMMIT` permet toujours de regrouper des instructions.
 - **L'annulation** d'une requête dans Harlequin, ou `hsql --timeout`,
-  l'interrompt sur l'hôte distant.
+  l'interrompt sur l'hôte distant. Une requête qui attend un verrou tenu par
+  une autre connexion n'est pas arrêtée par l'annulation, comme avec une base
+  locale, car SQLite n'interrompt pas cette attente : si le verrou est encore
+  tenu après `lock_timeout` secondes (5 par défaut), la requête échoue avec
+  `database is locked` ; s'il se libère avant, la requête s'exécute, et
+  **une écriture annulée pendant son attente est appliquée et validée**.
+  Vérifiez les données après avoir annulé une écriture qui attendait, ou
+  écrivez dans une transaction que vous pouvez annuler.
 - **Les résultats** transitent par lots : les 256 premières lignes avec la
   réponse à la requête, puis 2000 lignes par aller-retour. La limite de
   résultats de Harlequin s'applique toujours. Les BLOB sont encodés en base64

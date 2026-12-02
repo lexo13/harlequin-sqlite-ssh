@@ -3,6 +3,8 @@ from __future__ import annotations
 import base64
 import shlex
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -203,3 +205,40 @@ def test_handshake_rejects_old_python() -> None:
 def test_missing_executable() -> None:
     with pytest.raises(AgentStartError, match="Could not run"):
         transport.AgentProcess(["/nonexistent/ssh"], "nowhere")
+
+
+def test_handshake_deadline_covers_sending_the_agent() -> None:
+    # the other end never reads: the write blocks once the pipe is full,
+    # and the timeout must still apply
+    process = transport.AgentProcess(["sleep", "30"], "silent")
+    payload = b"x" * (4 * 1024 * 1024) + b"\n"
+    outcome: list[BaseException] = []
+
+    def start() -> None:
+        try:
+            process.handshake(payload, timeout=0.5)
+        except BaseException as e:
+            outcome.append(e)
+
+    thread = threading.Thread(target=start, daemon=True)
+    started = time.monotonic()
+    thread.start()
+    thread.join(10)
+    assert not thread.is_alive(), "the handshake ignored its timeout"
+    assert time.monotonic() - started < 5
+    assert isinstance(outcome[0], AgentStartError)
+    assert not process.alive
+
+
+@pytest.mark.parametrize(
+    "raw", ["inf", "-inf", "nan", "0", "-1", "soon", "", "1e12", "3600.5"]
+)
+def test_timeout_refused(raw: str) -> None:
+    with pytest.raises(ValueError):
+        transport.validate_timeout(raw)
+
+
+def test_timeout_accepted() -> None:
+    assert transport.validate_timeout("12.5") == 12.5
+    assert transport.validate_timeout(3) == 3.0
+    assert transport.validate_timeout("3600") == 3600.0

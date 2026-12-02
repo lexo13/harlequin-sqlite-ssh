@@ -1,36 +1,73 @@
 name: Build and Publish Package
 
 # Publishes to PyPI with Trusted Publishing: no token is stored in the repo.
-# Before the first release, register this repository, this workflow file and
-# the "publish" environment as a trusted publisher of harlequin-sqlite-ssh on
-# pypi.org.
+# The repository, this workflow file and the "publish" environment are
+# registered as the trusted publisher of harlequin-sqlite-ssh on pypi.org.
+#
+# A release is published by running this workflow on `main` with the tag to
+# publish, once the release pull request is merged and its merge commit is
+# tagged (see release.yml):
+#
+#     gh workflow run publish.yml --ref main -f tag=vX.Y.Z
+#
+# Why a manual run on `main` rather than a tag push: a tag push runs the
+# workflow file of the tagged commit, which may not be on `main` and may not
+# hold these checks. Run from `main`, the checks below always come from
+# `main`, and the "publish" environment only accepts runs on `main` (its
+# deployment branch policy), so no other ref can reach PyPI.
+#
+# Everything is built from the tag's commit: the package, the PyPI upload
+# and the GitHub release are one commit. The tag rulesets keep `v*` tags from
+# moving and let only admins create them.
 #
 # Building and publishing are separate jobs, as PyPA recommends: the build
 # runs third-party code (the build backend) and gets no publishing rights;
-# the publish job only uploads what the build produced.
+# the publish job only uploads what the build produced, after a maintainer
+# approves the "publish" environment.
 
 on:
-  pull_request:
-    branches:
-      - main
-    types:
-      - closed
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, e.g. v0.1.0 (must exist and be on main)"
+        required: true
 
 permissions:
   contents: read
 
 jobs:
   build:
-    if: ${{ github.event.pull_request.merged == true && startsWith(github.event.pull_request.head.ref, 'release/v') }}
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.project_version.outputs.project_version }}
+      sha: ${{ steps.tag.outputs.sha }}
     steps:
-      - name: Check out repo main branch
+      - name: Check out main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          # the whole history and the tags, to find the tag and check it
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Check the tag and switch to its commit
+        id: tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]]; then
+            echo "Not a release tag: $TAG" >&2
+            exit 1
+          fi
+          if ! sha="$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}")"; then
+            echo "Tag $TAG does not exist." >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$sha" HEAD; then
+            echo "Tag $TAG ($sha) is not on main." >&2
+            exit 1
+          fi
+          git checkout --quiet --detach "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -42,9 +79,15 @@ jobs:
         with:
           version: "0.13.10"
 
-      - name: Get project Version
-        id: project_version
-        run: echo "project_version=$(uv version --short)" >> "$GITHUB_OUTPUT"
+      - name: Check the version
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          version="$(uv version --short)"
+          if [ "$TAG" != "v$version" ]; then
+            echo "Tag $TAG does not match the project version $version." >&2
+            exit 1
+          fi
 
       - name: Build package
         run: uv build
@@ -77,10 +120,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Check out repo main branch
+      - name: Check out the tag's commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ needs.build.outputs.sha }}
           persist-credentials: false
 
       - name: Get the distributions
@@ -92,8 +135,7 @@ jobs:
       - name: Create a Github Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
-          tag_name: v${{ needs.build.outputs.version }}
-          target_commitish: main
+          tag_name: ${{ inputs.tag }}
           body_path: CHANGELOG.md
           files: |
             LICENSE

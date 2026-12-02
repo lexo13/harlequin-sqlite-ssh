@@ -58,10 +58,18 @@ class RemoteTarget:
 
     @property
     def label(self) -> str:
-        """The destination as shown to users, with the port if one was given."""
+        """The destination as shown to users, with the port if one was given.
+
+        An IPv6 host is put back in brackets when a port follows it, so that
+        ``[::1]:2222`` and the host ``::1:2222`` read differently. For display
+        only: the cache key does not rely on it.
+        """
         if self.port is None:
             return self.destination
-        return f"{self.destination}:{self.port}"
+        user, at, host = self.destination.rpartition("@")
+        if ":" in host:
+            host = f"[{host}]"
+        return f"{user}{at}{host}:{self.port}"
 
 
 @dataclass(frozen=True)

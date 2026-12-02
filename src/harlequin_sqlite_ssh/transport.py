@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import queue
 import re
 import shlex
@@ -60,6 +61,10 @@ and execute it as the agent. The rest of stdin is then the protocol."""
 
 DEFAULT_PYTHON = "python3"
 """The remote interpreter, unless `remote_python` names another."""
+
+MAX_TIMEOUT = 3600.0
+"""The longest `remote_timeout` accepted: an hour. Waits beyond what the
+platform's clock types hold would raise OverflowError."""
 
 DEFAULT_TIMEOUT = 60.0
 """Seconds to wait for the agent's hello, as long as Harlequin's own SSH
@@ -180,6 +185,34 @@ def validate_ssh_option(raw: str) -> str:
     ):
         raise ValueError(f"SSH option {canonical}: {value!r} must not start with -.")
     return f"{canonical}={value}"
+
+
+def validate_timeout(raw: str | float) -> float:
+    """Check the `remote_timeout` value and return it in seconds.
+
+    Args:
+        raw: A number of seconds, as a string (CLI, TOML) or a number.
+
+    Returns:
+        The timeout as a float.
+
+    Raises:
+        ValueError: If it is not a number, or not more than 0 and at most
+            `MAX_TIMEOUT`: a longer wait would overflow the platform's clock
+            types.
+    """
+    try:
+        seconds = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"remote_timeout {raw!r} is not a number of seconds."
+        ) from None
+    if not (math.isfinite(seconds) and 0 < seconds <= MAX_TIMEOUT):
+        raise ValueError(
+            f"remote_timeout must be a number of seconds above 0 and at most "
+            f"{MAX_TIMEOUT:g}, not {raw!r}."
+        )
+    return seconds
 
 
 def validate_python(raw: str) -> str:
@@ -384,12 +417,29 @@ class AgentProcess:
                 many other lines come first, or the agent speaks another
                 protocol version. The message quotes `ssh`'s stderr.
         """
+        # One deadline for sending the agent and hearing back: the write is
+        # done in a thread, because it blocks until the other end reads it,
+        # which `ssh` only does once connected, and a pipe may hold less than
+        # the agent's source.
+        deadline = _Deadline(validate_timeout(timeout))
+        writer = threading.Thread(
+            target=self._send_payload,
+            args=(payload,),
+            name="harlequin-sqlite-ssh-bootstrap",
+            daemon=True,
+        )
+        writer.start()
         try:
-            self._write(payload)
-        except ConnectionLostError as e:
-            raise AgentStartError(self._explain("could not start the agent")) from e
+            return self._await_hello(deadline, timeout)
+        except BaseException:
+            # whatever went wrong, no ssh process is left behind
+            if self.alive:
+                self.kill()
+            raise
+
+    def _await_hello(self, deadline: _Deadline, timeout: float) -> Hello:
+        """Read stdout until the hello, skipping shell noise; see `handshake`."""
         noise: list[str] = []
-        deadline = _Deadline(timeout)
         while True:
             try:
                 line = self._lines.get(timeout=deadline.remaining())
@@ -423,6 +473,13 @@ class AgentProcess:
                 load_extension=bool(hello.get("load_extension")),
                 noise=noise,
             )
+
+    def _send_payload(self, payload: bytes) -> None:
+        """Write the agent's source; a failure shows up as end of output."""
+        try:
+            self._write(payload)
+        except ConnectionLostError:
+            pass
 
     def close(self, timeout: float = 3.0) -> None:
         """Ask the agent to close the database, then end the process.
