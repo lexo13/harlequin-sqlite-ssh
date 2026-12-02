@@ -1,0 +1,142 @@
+name: Lint and Test
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+# will cancel previous workflows triggered by the same event and for the same ref for PRs or same SHA otherwise
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ contains(github.event_name, 'pull_request') && github.event.pull_request.head.ref || github.sha }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    name: Static Analysis
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+          enable-cache: true
+
+      - name: Install python dependencies
+        run: uv sync --locked
+
+      - name: Run analysis
+        run: |
+          uv run --no-sync ruff format . --diff
+          uv run --no-sync ruff check .
+          uv run --no-sync mypy --no-incremental
+
+  test:
+    name: Python ${{ matrix.py }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        py:
+          - "3.14"
+          - "3.13"
+          - "3.12"
+          - "3.11"
+          - "3.10"
+    steps:
+      - name: Check out Repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.py }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.py }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+          python-version: ${{ matrix.py }}
+          enable-cache: true
+
+      - name: Install python dependencies
+        run: uv sync --locked
+
+      # The remote side runs the agent on the remote host's Python. Running
+      # the suite with the agent on the oldest supported one keeps it honest.
+      - name: Install the oldest remote Python
+        if: matrix.py == '3.13'
+        run: uv python install 3.8
+
+      - name: Set up sshd for the end-to-end tests
+        if: matrix.py == '3.13'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q openssh-server
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519
+          cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          chmod go-w ~
+          sudo systemctl start ssh
+          ssh-keyscan -H localhost >> ~/.ssh/known_hosts 2>/dev/null
+          ssh -o BatchMode=yes localhost true
+
+      - name: Run tests
+        run: uv run --no-sync pytest
+        env:
+          HARLEQUIN_SQLITE_SSH_TEST_HOST: ${{ matrix.py == '3.13' && 'localhost' || '' }}
+
+      - name: Run tests with the agent on Python 3.8
+        if: matrix.py == '3.13'
+        run: |
+          HARLEQUIN_SQLITE_SSH_TEST_AGENT_PYTHON="$(uv python find 3.8)" uv run --no-sync pytest
+
+  harlequin-latest:
+    # harlequin_sqlite's classes are reused: catch a change in them before
+    # users do, by testing against the newest Harlequin 2.x, not the locked one.
+    name: Newest Harlequin 2.x
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+          enable-cache: true
+
+      - name: Install python dependencies with the newest Harlequin
+        run: |
+          uv sync --locked
+          uv pip install --upgrade "harlequin>=2.18.0,<3"
+
+      - name: Run tests
+        run: uv run --no-sync pytest

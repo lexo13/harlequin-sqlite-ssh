@@ -1,0 +1,77 @@
+name: Create Release Branch
+
+on:
+  workflow_dispatch:
+    inputs:
+      newVersion:
+        description: A version number for this release (e.g., "0.1.0")
+        required: true
+
+jobs:
+  prepare-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out repo main branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+
+      # the version comes from a form field: it reaches the shell through an
+      # environment variable, never pasted into the script, and must look
+      # like a version
+      - name: Check the version number
+        env:
+          NEW_VERSION: ${{ github.event.inputs.newVersion }}
+        run: |
+          [[ "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([ab]|rc)?[0-9]*$ ]] || {
+            echo "Not a version number: $NEW_VERSION" >&2
+            exit 1
+          }
+
+      - name: Create release branch
+        env:
+          NEW_VERSION: ${{ github.event.inputs.newVersion }}
+        run: |
+          git checkout -b "release/v$NEW_VERSION"
+          git push --set-upstream origin "release/v$NEW_VERSION"
+
+      - name: Bump version
+        env:
+          NEW_VERSION: ${{ github.event.inputs.newVersion }}
+        run: uv version "$NEW_VERSION"
+
+      - name: Ensure package can be built
+        run: uv build
+
+      - name: Update CHANGELOG
+        uses: thomaseizinger/keep-a-changelog-new-release@77ac767b2f7f6edf2ee72ab3364ed26667086f96 # 3.0.0
+        with:
+          version: ${{ github.event.inputs.newVersion }}
+
+      - name: Commit Changes
+        uses: stefanzweifel/git-auto-commit-action@778341af668090896ca464160c2def5d1d1a3eb0 # v6.0.1
+        with:
+          commit_message: "chore: bump version to ${{ github.event.inputs.newVersion }}"
+
+      # The repository does not let GITHUB_TOKEN open pull requests (a
+      # hardening setting), so the maintainer opens it from this link.
+      - name: Ask for the release pull request
+        env:
+          NEW_VERSION: ${{ github.event.inputs.newVersion }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          echo "Open the release pull request:" >> "$GITHUB_STEP_SUMMARY"
+          echo "https://github.com/$REPOSITORY/compare/main...release/v$NEW_VERSION?expand=1" >> "$GITHUB_STEP_SUMMARY"
