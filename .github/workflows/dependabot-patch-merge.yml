@@ -1,0 +1,162 @@
+name: Merge Dependabot Patches
+
+on:
+  # Read GitHub API metadata only. This workflow never checks out PR code or uses PR artifacts/caches.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [Lint and Test]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  eligible:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.path == '.github/workflows/main.yml' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      number: ${{ steps.check.outputs.number }}
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - name: Verify the tested SHA and patch metadata
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY"
+          # Dependabot runs can have an empty workflow_run.pull_requests array.
+          prs=$(gh api --method GET "$api/pulls" -f state=open -f base=main \
+            -f "head=$GITHUB_REPOSITORY_OWNER:$HEAD_BRANCH")
+          if ! number=$(jq -er --arg sha "$TESTED_SHA" --arg repo "$GITHUB_REPOSITORY" '
+            [.[] | select(.user.login == "dependabot[bot]" and .draft == false
+              and .head.sha == $sha and .head.repo.full_name == $repo)]
+            | select(length == 1) | .[0].number
+          ' <<< "$prs"); then
+            echo "No open Dependabot PR at the tested SHA."
+            exit 0
+          fi
+
+          commits=$(gh api "$api/pulls/$number/commits?per_page=2")
+          # The update metadata is in the signed commit, outside the editable PR body.
+          if ! jq -er --arg sha "$TESTED_SHA" '
+            select(length == 1) | .[0]
+            | select(.sha == $sha and .author.login == "dependabot[bot]"
+              and .commit.verification.verified == true)
+            | .commit.message
+          ' <<< "$commits" | ruby -ryaml -e '
+            begin
+              metadata = STDIN.read[/^---\n(.*?)^\.\.\.$/m, 1]
+              data = metadata && YAML.safe_load(metadata)
+              dependencies = data.is_a?(Hash) && data["updated-dependencies"]
+              exit 1 unless dependencies.is_a?(Array) && !dependencies.empty?
+              exit(dependencies.all? do |item|
+                item.is_a?(Hash) &&
+                  item["update-type"] == "version-update:semver-patch" &&
+                  item["dependency-version"].to_s.match?(/\Av?\d+\.\d+\.\d+\z/)
+              end)
+            rescue Psych::Exception
+              exit 1
+            end
+          '; then
+            echo "Manual review: the signed update metadata does not establish a patch-only PR."
+            exit 0
+          fi
+
+          # A uv update can also change resolved dependencies absent from the commit metadata.
+          files=$(gh api --paginate "$api/commits/$TESTED_SHA" --jq '.files[].filename')
+          if grep -Fxq 'uv.lock' <<< "$files"; then
+            parent=$(jq -er '.[0].parents | select(length == 1) | .[0].sha' <<< "$commits")
+            gh api -H 'Accept: application/vnd.github.raw+json' "$api/contents/uv.lock?ref=$parent" > before.lock
+            gh api -H 'Accept: application/vnd.github.raw+json' "$api/contents/uv.lock?ref=$TESTED_SHA" > after.lock
+            if ! python3 - <<'PY'
+          import json
+          import re
+          import tomllib
+
+          def versions(path):
+              with open(path, "rb") as lockfile:
+                  packages = tomllib.load(lockfile)["package"]
+              by_package = {}
+              for package in packages:
+                  key = (package["name"], json.dumps(package["source"], sort_keys=True),
+                         tuple(package.get("resolution-markers", [])))
+                  if key in by_package:
+                      raise ValueError("Ambiguous lockfile package identity")
+                  by_package[key] = package["version"]
+              return by_package
+
+          def patch(old, new):
+              before = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", old)
+              after = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", new)
+              return (before and after and before.groups()[:2] == after.groups()[:2]
+                      and int(before[3]) < int(after[3]))
+
+          before, after = versions("before.lock"), versions("after.lock")
+          raise SystemExit(0 if before.keys() == after.keys() and all(
+              old == after[key] or patch(old, after[key]) for key, old in before.items()
+          ) else 1)
+          PY
+            then
+              echo "Manual review: uv.lock includes a change beyond patch versions."
+              exit 0
+            fi
+          fi
+
+          jobs=$(gh api "$api/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100")
+          if ! jq -e --arg sha "$TESTED_SHA" '
+            ["Static Analysis", "Python 3.10", "Python 3.11", "Python 3.12",
+             "Python 3.13", "Python 3.14", "Newest Harlequin 2.x"] as $required
+            | [.jobs[] | select(.name as $name | $required | index($name))]
+            | ((map(.name) | sort) == ($required | sort))
+              and all(.[]; .head_sha == $sha and .status == "completed" and .conclusion == "success")
+          ' <<< "$jobs" > /dev/null; then
+            echo "All seven required jobs must succeed on the tested SHA."
+            exit 0
+          fi
+
+          printf 'number=%s\nsha=%s\n' "$number" "$TESTED_SHA" >> "$GITHUB_OUTPUT"
+
+  merge:
+    needs: eligible
+    if: needs.eligible.outputs.number != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: dependabot-merge
+    steps:
+      # Use an installation token so the resulting push triggers CI on main.
+      - name: Create repository-scoped GitHub App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DEPENDABOT_MERGE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DEPENDABOT_MERGE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: read
+          permission-workflows: write
+      - name: Squash merge the tested SHA
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR_NUMBER: ${{ needs.eligible.outputs.number }}
+          TESTED_SHA: ${{ needs.eligible.outputs.sha }}
+        run: |
+          pr="repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER"
+          current=$(gh api "$pr" --jq 'select(.base.ref == "main" and .state == "open") | .head.sha')
+          if [[ "$current" != "$TESTED_SHA" ]]; then
+            echo "The target or tested SHA changed. No merge."
+            exit 0
+          fi
+          result=$(gh api --method PUT "$pr/merge" -f merge_method=squash -f "sha=$TESTED_SHA")
+          jq -e '.merged == true' <<< "$result" > /dev/null
