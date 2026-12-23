@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Any
@@ -28,7 +28,7 @@ from harlequin_sqlite.cli_options import SQLITE_OPTIONS
 
 from harlequin_sqlite_ssh import HarlequinSqliteSshAdapter
 from harlequin_sqlite_ssh.cli_options import REMOTE_OPTIONS
-from harlequin_sqlite_ssh.remote import RemoteConnection
+from harlequin_sqlite_ssh.remote import RemoteConnection, RemoteCursor
 from tests.test_remote import ENDLESS, LONG_QUERY
 
 
@@ -308,10 +308,23 @@ def test_remote_read_only(loopback: None, db_path: Path) -> None:
         conn.close()
 
 
-def test_remote_mode_rw_does_not_create(loopback: None, tmp_path: Path) -> None:
+@pytest.mark.parametrize("uri_prefix", ["", "file:"])
+def test_remote_mode_rw_does_not_create(
+    loopback: None, tmp_path: Path, uri_prefix: str
+) -> None:
+    missing = tmp_path / "missing.db"
     with pytest.raises(HarlequinConnectionError, match="unable to open"):
-        remote_adapter(tmp_path / "missing.db", mode="rw").connect()
-    assert not (tmp_path / "missing.db").exists()
+        remote_adapter(f"{uri_prefix}{missing}", mode="rw").connect().close()
+    assert not missing.exists()
+
+
+def test_remote_mode_rw_refuses_conflicting_uri_on_attachment(
+    loopback: None, db_path: Path, tmp_path: Path
+) -> None:
+    missing = tmp_path / "missing.db"
+    with pytest.raises(HarlequinConnectionError, match="mode=rw"):
+        remote_adapter(db_path, f"file:{missing}?mode=rwc", mode="rw").connect().close()
+    assert not missing.exists()
 
 
 def test_remote_mode_rwc_creates(loopback: None, tmp_path: Path) -> None:
@@ -351,12 +364,79 @@ def test_remote_init_script(loopback: None, db_path: Path, tmp_path: Path) -> No
         conn.close()
 
 
-def test_remote_init_script_error(
+def test_remote_init_script_respects_sqlite_statement_boundaries(
     loopback: None, db_path: Path, tmp_path: Path
 ) -> None:
     script = tmp_path / "init.sql"
-    script.write_text("select * from nowhere;\n")
-    with pytest.raises(HarlequinConnectionError, match="no such table") as excinfo:
+    script.write_text(
+        "    .headers on\n"
+        "/* ;\n.load ignored\n*/\n"
+        "create temp table seen ([a;b]);\n"
+        "create temp table audit (content);\n"
+        "create temp trigger log_insert after insert on seen begin\n"
+        "    insert into audit values (new.[a;b]);\n"
+        "    insert into audit values ('end');\n"
+        "end;\n"
+        "insert into seen values ('naïve;\n.load preserved');\n"
+        "insert into seen values ('no terminator')\n",
+        encoding="utf-8",
+    )
+    conn = HarlequinSqliteSshAdapter(
+        conn_str=(f"testhost:{db_path}",), init_path=script
+    ).connect()
+    try:
+        assert conn.init_message.startswith("Executed 5 commands from")
+        cursor = conn.execute("select content from audit order by rowid")
+        assert cursor is not None
+        assert cursor.fetchall() == [
+            ("naïve;\n.load preserved",),
+            ("end",),
+            ("no terminator",),
+            ("end",),
+        ]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("entry_point", [(), ("sqlite3_extension_init",)])
+def test_remote_init_load_binds_path_with_apostrophe(
+    loopback: None,
+    db_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    entry_point: tuple[str, ...],
+) -> None:
+    script = tmp_path / "init.sql"
+    path = "/extensions/author's;test"
+    script.write_text(f".load {' '.join((path, *entry_point))}\n", encoding="utf-8")
+    calls: list[tuple[str, tuple[Any, ...]]] = []
+    execute = RemoteConnection.execute
+
+    def record(
+        conn: RemoteConnection, sql: str, parameters: Sequence[Any] = ()
+    ) -> RemoteCursor:
+        calls.append((sql, tuple(parameters)))
+        return execute(conn, "select 1")
+
+    monkeypatch.setattr(RemoteConnection, "execute", record)
+    conn = HarlequinSqliteSshAdapter(
+        conn_str=(f"testhost:{db_path}",), init_path=script
+    ).connect()
+    conn.close()
+    placeholders = "?, ?" if entry_point else "?"
+    assert calls == [(f"select load_extension({placeholders})", (path, *entry_point))]
+
+
+@pytest.mark.parametrize(
+    ("contents", "message"),
+    [("select * from nowhere;\n", "no such table"), ("select 1\0;", "null character")],
+)
+def test_remote_init_script_error(
+    loopback: None, db_path: Path, tmp_path: Path, contents: str, message: str
+) -> None:
+    script = tmp_path / "init.sql"
+    script.write_text(contents)
+    with pytest.raises(HarlequinConnectionError, match=message) as excinfo:
         HarlequinSqliteSshAdapter(
             conn_str=(f"testhost:{db_path}",), init_path=script
         ).connect()

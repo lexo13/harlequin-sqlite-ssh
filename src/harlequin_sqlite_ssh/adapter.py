@@ -18,8 +18,9 @@ Harlequin's own code.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -41,6 +42,7 @@ CONNECT_ERROR_TITLE = "SQLite couldn't connect to your database."
 """The title Harlequin's SQLite adapter uses; kept for remote databases."""
 
 START_ERROR_TITLE = "Harlequin could not start SQLite on the remote host."
+INIT_ERROR_TITLE = "SQLite could not execute your initialization script."
 
 
 class HarlequinSqliteSshAdapter(HarlequinSqliteAdapter):
@@ -312,41 +314,100 @@ class HarlequinSqliteSshAdapter(HarlequinSqliteAdapter):
             ) from e
 
     def _run_remote_init_script(self, conn: RemoteConnection) -> str:
-        """Run the local init script on the remote database.
+        """Read the local init script and run it on the remote database.
 
-        The same parsing as the parent (`_split_script`,
-        `_rewrite_init_command`) and the same messages. Paths in ``.open`` and
-        ``.load`` commands are remote paths.
+        Resolve paths in ``.open`` and ``.load`` commands on the SSH host.
+
+        Args:
+            conn: The connection to the remote database.
 
         Returns:
-            The init message, or the empty string when nothing ran.
+            A summary of executed commands, or an empty string.
+
+        Raises:
+            HarlequinConnectionError: If the script or one of its commands fails.
         """
         if self.init_path is None or self.no_init:
             return ""
         init_script = self._read_init_script(self.init_path)
+        if "\0" in init_script:
+            raise HarlequinConnectionError(
+                f"The script at {self.init_path} contains a null character.",
+                title=INIT_ERROR_TITLE,
+            )
         count = 0
-        for command in self._split_script(init_script):
-            rewritten_command = self._rewrite_init_command(command)
-            for cmd in rewritten_command.split(";"):
-                if not cmd.strip():
-                    continue
-                try:
-                    conn.execute(cmd)
-                except sqlite3.Error as e:
-                    raise HarlequinConnectionError(
-                        f"Attempted to execute script at {self.init_path}. "
-                        f"Contents:\n{command}\nRewritten to:\n"
-                        f"{rewritten_command}\nCurrently executing:\n"
-                        f"{cmd}\nError:\n{e}",
-                        title="SQLite could not execute your initialization script.",
-                    ) from e
-                count += 1
+        for command in _remote_init_commands(init_script):
+            statement = command
+            parameters: list[str] = []
+            try:
+                if command.startswith(".load"):
+                    parameters = command.split()[1:]
+                    if len(parameters) not in (1, 2):
+                        raise sqlite3.ProgrammingError(
+                            ".load expects a path and an optional entry point."
+                        )
+                    placeholders = ", ".join("?" for _ in parameters)
+                    statement = f"select load_extension({placeholders})"
+                else:
+                    statement = self._rewrite_init_command(command)
+                    if not statement:
+                        continue
+                conn.execute(statement, parameters)
+            except sqlite3.Error as e:
+                raise HarlequinConnectionError(
+                    f"Attempted to execute script at {self.init_path}. "
+                    f"Contents:\n{command}\nCurrently executing:\n"
+                    f"{statement}\nError:\n{e}",
+                    title=INIT_ERROR_TITLE,
+                ) from e
+            count += 1
         if count == 0:
             return ""
         return (
             f"Executed {count} {'command' if count == 1 else 'commands'} "
             f"from {self.init_path} on {conn.process.description}"
         )
+
+
+def _remote_init_commands(script: str) -> Iterator[str]:
+    """Split the remote init script at SQLite statement boundaries.
+
+    Args:
+        script: Script text containing SQL and dot commands.
+
+    Yields:
+        SQL statements and dot commands in script order. A line containing
+        only `/` or `go` terminates the current SQL statement.
+    """
+    start = 0
+    line_start = 0
+    for line in script.splitlines(keepends=True):
+        marker = line.strip()
+        line_end = line_start + len(line)
+        if (marker.startswith(".") or marker in ("/", "go")) and (
+            sqlite3.complete_statement(script[start:line_start] + "\n;")
+        ):
+            # The added semicolon cannot end a statement inside a string,
+            # an open comment, or an incomplete trigger.
+            pending = script[start:line_start].strip()
+            if pending:
+                yield pending
+            if marker.startswith("."):
+                yield marker
+            start = line_end
+        else:
+            for delimiter in re.finditer(";", line):
+                end = line_start + delimiter.end()
+                statement = script[start:end].strip()
+                if sqlite3.complete_statement(statement):
+                    if statement != ";":
+                        yield statement
+                    start = end
+        line_start = line_end
+
+    pending = script[start:].strip()
+    if pending:
+        yield pending
 
 
 def _as_list(value: Sequence[str] | str | None) -> list[str]:

@@ -43,9 +43,16 @@ def test_read_only_file_uri_refuses_another_mode(uri: str) -> None:
         _agent.database_uri(uri, "ro")
 
 
-def test_other_modes_leave_file_uris_alone() -> None:
+@pytest.mark.parametrize("mode", ["rw", "rwc"])
+def test_write_modes_for_file_uri(mode: str) -> None:
     uri = "file:/srv/a.db?cache=shared#frag"
-    assert _agent.database_uri(uri, "rw") == (uri, "a")
+    expected = f"file:/srv/a.db?cache=shared&mode={mode}"
+    assert _agent.database_uri(uri, mode) == (expected, "a")
+    assert _agent.database_uri(expected, mode) == (expected, "a")
+
+
+def test_leave_file_uri_alone_without_requested_mode() -> None:
+    uri = "file:/srv/a.db?cache=shared&mode=rw#frag"
     assert _agent.database_uri(uri, None) == (uri, "a")
 
 
