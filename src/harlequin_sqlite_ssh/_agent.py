@@ -154,27 +154,21 @@ def decode_value(value):
 
 
 def database_uri(path, mode):
-    """Return the URI and catalog name SQLite should open `path` with.
+    """Construit l’URI SQLite et le nom de catalogue pour `path`.
 
-    This mirrors what Harlequin's own SQLite adapter does with a local path,
-    but runs on the remote host, so that `~` and relative paths are resolved
-    there: relative to the remote user's home directory, which is the
-    working directory of a command run over SSH.
+    Les chemins relatifs et `~` sont résolus depuis le répertoire personnel
+    de l’utilisateur sur l’hôte SSH, où cette fonction s’exécute.
 
     Args:
-        path: ``:memory:``, a ``file:`` URI, or a path.
-        mode: ``ro``, ``rw``, ``rwc`` or ``None``, appended as ``?mode=`` to
-            a plain path, like the local adapter does. A ``file:`` URI is
-            used as it is, except with ``ro`` (see `_file_uri`): unlike the
-            local adapter, read-only is never dropped.
+        path: ``:memory:``, une URI ``file:`` ou un chemin de fichier.
+        mode: Mode d’ouverture explicite (`ro`, `rw`, `rwc`) ou `None`.
 
     Returns:
-        A ``(uri, name)`` tuple. `name` is the file's stem, the name an
-        attached database gets in the catalog.
+        Le couple ``(uri, nom)``. Une base attachée prend le nom du fichier
+        sans son extension dans le catalogue.
 
     Raises:
-        sqlite3.ProgrammingError: If `mode` is ``ro`` and a ``file:`` URI
-            asks for another mode.
+        sqlite3.ProgrammingError: Si l’URI demande un mode incompatible.
     """
     if path == ":memory:":
         return path, "memory"
@@ -188,29 +182,26 @@ def database_uri(path, mode):
 
 
 def _file_uri(uri, mode):
-    """Return a ``file:`` URI and its catalog name, read-only if `mode` is ``ro``.
+    """Ajoute le mode demandé à une URI ``file:`` et déduit son nom de catalogue.
 
-    For read-only, the URI is rebuilt rather than appended to, following
-    SQLite's own URI rules (https://sqlite.org/uri.html): the fragment, which
-    SQLite ignores, is dropped, so that ``mode=ro`` cannot end up inside it;
-    parameter names and values are percent-decoded before they are compared,
-    as SQLite decodes them; and any ``mode`` other than ``ro`` is refused.
+    Lorsqu’un mode est demandé, retire le fragment que SQLite ignore et
+    compare les paramètres `mode` après décodage, comme le fait SQLite
+    (https://sqlite.org/uri.html). Conserve les autres paramètres.
 
     Args:
-        uri: A URI starting with ``file:``.
-        mode: The requested mode; only ``ro`` changes the URI.
+        uri: L’URI SQLite qui commence par ``file:``.
+        mode: Le mode demandé ou `None` pour conserver l’URI telle quelle.
 
     Returns:
-        A ``(uri, name)`` tuple, as `database_uri` returns.
+        Le couple ``(uri, nom)`` au format de `database_uri`.
 
     Raises:
-        sqlite3.ProgrammingError: If `mode` is ``ro`` and the URI asks for
-            another mode.
+        sqlite3.ProgrammingError: Si un paramètre `mode` contredit le mode demandé.
     """
     base = uri.split("#", 1)[0]
     location, _, query = base.partition("?")
     name = os.path.splitext(os.path.basename(unquote(urlparse(location).path)))[0]
-    if mode != "ro":
+    if mode is None:
         return uri, name
     params = [part for part in query.split("&") if part]
     modes = [
@@ -218,14 +209,15 @@ def _file_uri(uri, mode):
         for key, value in (part.partition("=")[::2] for part in params)
         if unquote(key) == "mode"
     ]
-    if any(value != "ro" for value in modes):
+    if any(value != mode for value in modes):
+        requested_mode = "read-only" if mode == "ro" else "with mode={}".format(mode)
         raise sqlite3.ProgrammingError(
-            "Cannot open {} read-only: the URI asks for mode={}.".format(
-                uri, ",".join(modes)
+            "Cannot open {} {}: the URI asks for mode={}.".format(
+                uri, requested_mode, ",".join(modes)
             )
         )
     if not modes:
-        params.append("mode=ro")
+        params.append("mode=" + mode)
     return location + "?" + "&".join(params), name
 
 
