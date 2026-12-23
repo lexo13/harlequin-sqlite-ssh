@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file.
 
 ## [0.1.1] - 2026-12-23
 
+### Fixed
+
+- Apply explicit connection modes to remote `file:` URIs, including attached databases. In `rw` mode, opening a missing database now fails without creating a file. Conflicting URI modes are rejected.
+- Respect SQLite statement boundaries in remote initialization scripts. Semicolons in strings and triggers are preserved, and `.load` accepts apostrophes in extension paths.
+
 ## [0.1.0] - 2026-12-02
 
 - First release: the `sqlite-ssh` adapter opens SQLite databases on this machine, exactly like Harlequin's own `sqlite` adapter, or on a remote host over SSH (`ssh://[user@]host[:port]/path` or `[user@]host:path`).
