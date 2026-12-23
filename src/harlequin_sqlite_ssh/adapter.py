@@ -314,18 +314,18 @@ class HarlequinSqliteSshAdapter(HarlequinSqliteAdapter):
             ) from e
 
     def _run_remote_init_script(self, conn: RemoteConnection) -> str:
-        """Lit le script d’initialisation local et l’exécute sur la base distante.
+        """Read the local init script and run it on the remote database.
 
-        Les chemins de ``.open`` et ``.load`` sont interprétés sur l’hôte SSH.
+        Resolve paths in ``.open`` and ``.load`` commands on the SSH host.
 
         Args:
-            conn: La connexion à la base distante.
+            conn: The connection to the remote database.
 
         Returns:
-            Le bilan des commandes exécutées, ou une chaîne vide.
+            A summary of executed commands, or an empty string.
 
         Raises:
-            HarlequinConnectionError: Si SQLite refuse une commande du script.
+            HarlequinConnectionError: If the script or one of its commands fails.
         """
         if self.init_path is None or self.no_init:
             return ""
@@ -370,14 +370,14 @@ class HarlequinSqliteSshAdapter(HarlequinSqliteAdapter):
 
 
 def _remote_init_commands(script: str) -> Iterator[str]:
-    """Découpe le script distant aux limites reconnues par SQLite.
+    """Split the remote init script at SQLite statement boundaries.
 
     Args:
-        script: Le texte du script, composé de SQL et de commandes point.
+        script: Script text containing SQL and dot commands.
 
     Yields:
-        Les instructions SQL et commandes point, dans leur ordre d’apparition.
-        Les séparateurs `/` et `go` seuls sur une ligne terminent le SQL en cours.
+        SQL statements and dot commands in script order. A line containing
+        only `/` or `go` terminates the current SQL statement.
     """
     start = 0
     line_start = 0
@@ -387,8 +387,8 @@ def _remote_init_commands(script: str) -> Iterator[str]:
         if (marker.startswith(".") or marker in ("/", "go")) and (
             sqlite3.complete_statement(script[start:line_start] + "\n;")
         ):
-            # Le point-virgule ajouté reste dans une chaîne, un commentaire
-            # ouvert ou un trigger incomplet si la ligne fait encore partie du SQL.
+            # The added semicolon cannot end a statement inside a string,
+            # an open comment, or an incomplete trigger.
             pending = script[start:line_start].strip()
             if pending:
                 yield pending
