@@ -1,6 +1,6 @@
 [project]
 name = "harlequin-sqlite-ssh"
-version = "0.1.1"
+version = "0.1.2"
 description = "A Harlequin adapter for SQLite databases, on this machine or on remote hosts over SSH."
 authors = [
     { name = "lexo13" },

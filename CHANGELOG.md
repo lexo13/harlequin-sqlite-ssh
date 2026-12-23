@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-23
+
 ## [0.1.1] - 2026-12-23
 
 ### Fixed
@@ -18,6 +20,7 @@ All notable changes to this project will be documented in this file.
 - Adds the `remote-python`, `remote-ssh-option` and `remote-timeout` options, configurable in `harlequin.toml` profiles as `remote_python`, `remote_ssh_option` and `remote_timeout`.
 - Nothing is installed on the remote host: it needs `python3` (3.8 or later) and an SSH server.
 
-[unreleased]: https://github.com/lexo13/harlequin-sqlite-ssh/compare/v0.1.1...HEAD
+[unreleased]: https://github.com/lexo13/harlequin-sqlite-ssh/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/lexo13/harlequin-sqlite-ssh/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/lexo13/harlequin-sqlite-ssh/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/lexo13/harlequin-sqlite-ssh/compare/f8aaf1d26baeda166b3dc609144a1fee848e95e5...v0.1.0
