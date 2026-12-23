@@ -154,21 +154,21 @@ def decode_value(value):
 
 
 def database_uri(path, mode):
-    """Construit l’URI SQLite et le nom de catalogue pour `path`.
+    """Return the SQLite URI and catalog name for `path`.
 
-    Les chemins relatifs et `~` sont résolus depuis le répertoire personnel
-    de l’utilisateur sur l’hôte SSH, où cette fonction s’exécute.
+    Resolve relative paths and `~` against the user's home directory on the
+    SSH host, where this function runs.
 
     Args:
-        path: ``:memory:``, une URI ``file:`` ou un chemin de fichier.
-        mode: Mode d’ouverture explicite (`ro`, `rw`, `rwc`) ou `None`.
+        path: ``:memory:``, a ``file:`` URI, or a file path.
+        mode: An explicit SQLite open mode (`ro`, `rw`, `rwc`) or `None`.
 
     Returns:
-        Le couple ``(uri, nom)``. Une base attachée prend le nom du fichier
-        sans son extension dans le catalogue.
+        A ``(uri, name)`` tuple. An attached database uses the file's stem
+        as its catalog name.
 
     Raises:
-        sqlite3.ProgrammingError: Si l’URI demande un mode incompatible.
+        sqlite3.ProgrammingError: If the URI specifies a conflicting mode.
     """
     if path == ":memory:":
         return path, "memory"
@@ -182,21 +182,21 @@ def database_uri(path, mode):
 
 
 def _file_uri(uri, mode):
-    """Ajoute le mode demandé à une URI ``file:`` et déduit son nom de catalogue.
+    """Apply the requested mode to a ``file:`` URI and derive its catalog name.
 
-    Lorsqu’un mode est demandé, retire le fragment que SQLite ignore et
-    compare les paramètres `mode` après décodage, comme le fait SQLite
-    (https://sqlite.org/uri.html). Conserve les autres paramètres.
+    When a mode is requested, drop the fragment that SQLite ignores and
+    compare mode parameters after percent-decoding them, as SQLite does
+    (https://sqlite.org/uri.html). Preserve all other parameters.
 
     Args:
-        uri: L’URI SQLite qui commence par ``file:``.
-        mode: Le mode demandé ou `None` pour conserver l’URI telle quelle.
+        uri: A SQLite URI starting with ``file:``.
+        mode: The requested mode, or `None` to preserve the URI as given.
 
     Returns:
-        Le couple ``(uri, nom)`` au format de `database_uri`.
+        A ``(uri, name)`` tuple, as returned by `database_uri`.
 
     Raises:
-        sqlite3.ProgrammingError: Si un paramètre `mode` contredit le mode demandé.
+        sqlite3.ProgrammingError: If a mode parameter conflicts with the request.
     """
     base = uri.split("#", 1)[0]
     location, _, query = base.partition("?")

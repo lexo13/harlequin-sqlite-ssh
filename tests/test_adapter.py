@@ -375,10 +375,10 @@ def test_remote_init_script_respects_sqlite_statement_boundaries(
         "create temp table audit (content);\n"
         "create temp trigger log_insert after insert on seen begin\n"
         "    insert into audit values (new.[a;b]);\n"
-        "    insert into audit values ('fin');\n"
+        "    insert into audit values ('end');\n"
         "end;\n"
-        "insert into seen values ('été;\n.load conservé');\n"
-        "insert into seen values ('sans délimiteur')\n",
+        "insert into seen values ('naïve;\n.load preserved');\n"
+        "insert into seen values ('no terminator')\n",
         encoding="utf-8",
     )
     conn = HarlequinSqliteSshAdapter(
@@ -389,10 +389,10 @@ def test_remote_init_script_respects_sqlite_statement_boundaries(
         cursor = conn.execute("select content from audit order by rowid")
         assert cursor is not None
         assert cursor.fetchall() == [
-            ("été;\n.load conservé",),
-            ("fin",),
-            ("sans délimiteur",),
-            ("fin",),
+            ("naïve;\n.load preserved",),
+            ("end",),
+            ("no terminator",),
+            ("end",),
         ]
     finally:
         conn.close()
@@ -407,7 +407,7 @@ def test_remote_init_load_binds_path_with_apostrophe(
     entry_point: tuple[str, ...],
 ) -> None:
     script = tmp_path / "init.sql"
-    path = "/extensions/l'été;test"
+    path = "/extensions/author's;test"
     script.write_text(f".load {' '.join((path, *entry_point))}\n", encoding="utf-8")
     calls: list[tuple[str, tuple[Any, ...]]] = []
     execute = RemoteConnection.execute
